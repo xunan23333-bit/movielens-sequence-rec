@@ -9,7 +9,7 @@ __pycache__/
 venv/
 env/
 
-# MovieLens-Small data (distributed by the course; see README)
+# Course input files
 ratings.csv
 movies.csv
 tags.csv
