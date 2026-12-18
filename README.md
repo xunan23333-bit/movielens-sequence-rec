@@ -1,57 +1,41 @@
-# Sequential Movie Recommendation
+# Movie recommendation from rating histories
 
-This course project uses past movie ratings to recommend ten previously unrated movies to each user. It compares a GRU, which reads the history in order, with a single-layer query attention model, which assigns weights to past movies.
+Given a user's past ratings, predict which films they will rate next. Even a low rating counts as an interaction. We compare a GRU with single-query attention and rerank their predictions using movie co-occurrence, release years and the user's genre preferences.
 
-## Run the notebook
+## Run
 
-1. Use Python 3.12 and install the packages in requirements.txt.
-2. Put the course files ratings.csv and movies.csv next to 推荐系统.ipynb.
-3. Open the notebook and run all 12 code cells in order. CUDA is used when available.
-
-Section 7 splits the GAN experiment into five cells. The saved training and test outputs come from the original run. After reorganizing the code, we regenerated all three augmented datasets and verified that every record matched the original.
-
-The notebook writes metrics to out/results.json and 6,100 recommendations to out/top10.csv.
+1. Use Python 3.12. Install dependencies with `python -m pip install -r requirements.txt`. The saved run used PyTorch 2.12.0+cu126 on an RTX 4060 Laptop GPU. CPU execution is supported but slower.
+2. Place the course files `ratings.csv` and `movies.csv` beside `推荐系统.ipynb`. Ratings need userId, movieId, rating and timestamp. Movies need movieId, title and genres. Tags are optional and unused.
+3. Open the notebook in Jupyter and run all 16 code cells in order. No local research scripts or saved weights are required. A run replaces the generated files in `out/`. The included outputs also support reading without retraining.
 
 ## Experiment
 
-For each user, the last five ratings are test targets and the previous five are validation targets. Earlier ratings are used for training. Each sampled test compares five targets with 100 fixed negatives. Full-catalog NDCG@10 uses the same targets and filters other known movies.
+For each of 610 users, reserve the last five ratings for testing and the preceding five for validation. This leaves 94,736 training rows. Equal timestamps retain their original order. Per-user splits allow calendar overlap across users. These test interactions were also used in earlier coursework experiments.
 
-The selected setting uses 40 past ratings with a decay of 0.95. The model adds genre, smoothed average rating, and rating count to each movie's representation. All rating statistics come from training. The score combines cosine similarity with a movie bias shared by all users. The training setup uses deterministic CUDA operations and resamples negatives each epoch from movies present in training.
+Both networks read up to 40 ratings with decay 0.95. Training uses 256 sampled negatives per prefix, AdamW, and up to 24 epochs. Every fourth epoch, select the checkpoint with the highest full-catalog validation NDCG@10 on 305 users. A separate 305 users serve as a review group. The GAN experiment in section 7 is separate from the main training data.
+
+Section 8 freezes network predictions. Co-occurrence uses only other users' training records strictly earlier than the user's last training event. Year similarity uses a Gaussian kernel. Centered ratings weight the genre vectors. Normalize each feature by the maximum absolute value among unseen items for that user. Add the three weighted scores to the network output.
+
+For each network, compare 960 settings on the selection group. Average AUC, MAP@10 and NDCG@10 equally across metrics and seeds 42, 7 and 2026. The best mean need not maximize every metric. Both selected 40 rows and a five-year scale. GRU uses decay 0.95 and coefficients (3, 2, 0.1). Query attention uses equal weights across the 40 rows for reranking and coefficients (2, 1, 0.1). The network itself still uses decay 0.95.
 
 ## Test results
 
-The main test uses training histories. Results for neural models are the mean and standard deviation across seeds 42, 7, and 2026. The same held-out interactions were used in earlier experiments. The test compares methods on this split.
+Each user has five targets and 100 distinct sampled negatives. Validation excludes training and validation items when drawing negatives. Testing excludes all rated items from the negative pool. Pooled AUC compares all candidate pairs. AP divides by five. Full ranking filters training and validation items, retaining the targets. HR is the fraction of users with at least one hit.
 
-| Model | Params | AUC | GAUC | MAP@10 | NDCG@10 | FullNDCG@10 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Popularity Baseline (train count) | 0 | 0.8431 | 0.8437 | 0.3381 | 0.4706 | 0.0328 |
-| GRU (Base: 40, equal, none) | 648,064 | 0.8881 ± 0.0018 | 0.8810 ± 0.0021 | 0.4451 ± 0.0044 | 0.5750 ± 0.0048 | 0.0577 ± 0.0016 |
-| GRU (Selected: 40, decay 0.95, both) | 649,474 | 0.8977 ± 0.0017 | 0.8937 ± 0.0019 | 0.4861 ± 0.0007 | 0.6133 ± 0.0014 | 0.0644 ± 0.0018 |
-| Query Attention (Base: 40, equal, none) | 659,264 | 0.9027 ± 0.0011 | 0.9005 ± 0.0009 | 0.4693 ± 0.0020 | 0.5972 ± 0.0019 | 0.0532 ± 0.0011 |
-| **Query Attention (Selected: 40, decay 0.95, both)** | **660,674** | **0.9076 ± 0.0015** | **0.9048 ± 0.0018** | **0.5073 ± 0.0041** | **0.6316 ± 0.0037** | **0.0658 ± 0.0010** |
+| Model | AUC | MAP@10 | NDCG@10 | Full NDCG@10 | Full HR@10 |
+|---|---:|---:|---:|---:|---:|
+| GRU | 0.8977 | 0.4861 | 0.6133 | 0.0644 | 28.42% |
+| GRU + fusion | 0.9091 | 0.4951 | 0.6221 | 0.0605 | 26.89% |
+| Query attention | 0.9076 | 0.5073 | 0.6316 | 0.0658 | 28.74% |
+| Query attention + fusion | 0.9137 | 0.5139 | 0.6378 | 0.0602 | 26.78% |
 
-The supplementary test extends the inference history with validation ratings, without retraining. It is recorded separately in out/results.json.
+Reranking improved all three sampled metrics on average but reduced full-catalog performance. The main test reads training history only. The supplemental test adds validation history to the neural input while keeping the reranking features fixed.
 
-## GAN augmentation
+## Output files
 
-The unconditional generator uses noise. The conditional generator also sees training ratings and genre preferences. For the popular-movie control, added counts, scores, and times match the unconditional GAN. The ranking scores below average seeds 42 and 7 for 161 validation review users with fewer than 60 training ratings. Added rows count all 303 eligible training users. The genre column compares similarity to the user’s profile with similarity after shuffling profiles.
+- `out/results.json` contains per-seed results, aggregate scores, selected weights and GAN diagnostics.
+- `out/grid.csv` records the validation search. `out/progress.json` is an intermediate training log.
+- `out/top10.csv` contains ten unrated films per user. After evaluation, the query model trained with seed 42 and the reranker read all known histories for this demonstration.
+- The separate historical GAN follow-up in the course package used different sampled candidates. Compare variants within the same protocol.
 
-| Training Arm | Added Rows | Train Genre Personalization Lift | Short-History NDCG@10 | Delta vs Original (95% Bootstrap CI) |
-| --- | ---: | ---: | ---: | --- |
-| Original (no aug) | 0 | — | 0.7909 | — |
-| Unconditional GAN (Top-200 append) | 8,298 | -0.0264 | 0.7908 | -0.0001 `[-0.0129, +0.0119]` |
-| Conditional Masked CFGAN (Top-500 prepend 5) | 1,486 | +0.0778 | 0.7894 | -0.0015 `[-0.0084, +0.0057]` |
-| Equal-Count Popular Control | 8,298 | -0.0289 | 0.7917 | +0.0008 `[-0.0106, +0.0122]` |
-
-All three confidence intervals include zero. The exported recommendations use query attention trained on the original data.
-
-### Additional checks outside the main run
-
-In two follow-up runs per variant, we kept the same 161 review users and measured full-catalog NDCG@10. The original training data scored 0.13430, and prepending conditional GAN ratings scored 0.12259. For a matched control, we replaced only the generated movie IDs with a uniform sample without replacement from each user’s unrated training top-500 pool (NumPy default_rng seed 20261215, ascending user order). This scored 0.12709. In a separate check, changing only the minimum generated rating from 3 to 0.5 changed 285 of 1,486 ratings and scored 0.12350. Neither change recovered the original performance.
-
-These checks used the generator with seed 42 and recommender seeds 42 and 7. To repeat them, apply each change separately in section 7.4 and use the best validation checkpoint from fit. Rank the full catalog with training items filtered out, retain the five validation targets, and average per-user NDCG@10 for the short-history review group. These supplemental runs are separate from the default notebook outputs.
-
-## Data Credit and License
-
-- Dataset: [GroupLens MovieLens Latest Small](https://files.grouplens.org/datasets/movielens/ml-latest-small-README.html) — F. Maxwell Harper and Joseph A. Konstan (2015), *The MovieLens Datasets: History and Context*, ACM TiiS, [doi:10.1145/2827872](https://doi.org/10.1145/2827872).
-- Code license: MIT (see [LICENSE](LICENSE)).
+The MIT license covers the code. Course input files are excluded from the public code repository.
